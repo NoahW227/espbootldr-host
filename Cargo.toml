@@ -1,0 +1,22 @@
+[package]
+name = "bootldr-host"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+description = "Host-side UART tool for talking to a student-written ESP32 bootloader"
+publish = false
+
+[[bin]]
+name = "bootldr-host"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1"
+clap = { version = "4.5", features = ["derive", "env"] }
+crc32fast = "1.4"
+# No default features: avoids needing libudev headers on Linux.
+# Port listing then falls back to scanning /sys, which works on every distro.
+serialport = { version = "4.6", default-features = false }
+
+[profile.release]
+strip = true
