@@ -87,6 +87,10 @@ enum Command {
         /// Don't send BOOT at the end.
         #[arg(long)]
         no_boot: bool,
+        /// Send a deliberately wrong SHA-256 in START, to test that the
+        /// bootloader rejects the image (END should get a NACK).
+        #[arg(long)]
+        wrong_hash: bool,
         /// Open the serial monitor when done.
         #[arg(short, long)]
         monitor: bool,
@@ -173,7 +177,7 @@ fn run(cli: Cli) -> Result<()> {
             }
             connect(&mut link, secs(wait))?;
         }
-        Command::Flash { file, reset, wait, chunk, timeout, start_timeout, retries, no_boot, monitor } => {
+        Command::Flash { file, reset, wait, chunk, timeout, start_timeout, retries, no_boot, wrong_hash, monitor } => {
             let image = std::fs::read(&file).with_context(|| format!("could not read {}", file.display()))?;
             if image.is_empty() {
                 bail!("{} is empty", file.display());
@@ -185,8 +189,9 @@ fn run(cli: Cli) -> Result<()> {
                 link.reset()?;
             }
             connect(&mut link, secs(wait))?;
-            flash(&mut link, &image, chunk as usize, secs(timeout), secs(start_timeout), retries)?;
-            if !no_boot {
+            let opts = FlashOpts { chunk: chunk as usize, timeout: secs(timeout), start_timeout: secs(start_timeout), retries, wrong_hash };
+            flash(&mut link, &image, &opts)?;
+            if !no_boot && !wrong_hash {
                 link.send(Cmd::Boot, &[], secs(timeout), retries, "BOOT")?;
                 host!("BOOT acknowledged");
             }
@@ -248,11 +253,24 @@ fn connect(link: &mut Link, wait: Duration) -> Result<()> {
     }
 }
 
-fn flash(link: &mut Link, image: &[u8], chunk: usize, timeout: Duration, start_timeout: Duration, retries: u32) -> Result<()> {
-    let crc = protocol::crc32(image);
-    host!("image: {} bytes, CRC-32 0x{crc:08x}", image.len());
+struct FlashOpts {
+    chunk: usize,
+    timeout: Duration,
+    start_timeout: Duration,
+    retries: u32,
+    wrong_hash: bool,
+}
 
-    link.send(Cmd::Start, &start_payload(image), start_timeout, retries, "START")?;
+fn flash(link: &mut Link, image: &[u8], opts: &FlashOpts) -> Result<()> {
+    let &FlashOpts { chunk, timeout, start_timeout, retries, wrong_hash } = opts;
+    let mut hash = protocol::sha256(image);
+    host!("image: {} bytes, SHA-256 {}", image.len(), protocol::hex(&hash));
+    if wrong_hash {
+        hash[0] ^= 0xFF;
+        host!("--wrong-hash: sending SHA-256 {} instead; END should be rejected", protocol::hex(&hash));
+    }
+
+    link.send(Cmd::Start, &start_payload(image.len() as u32, &hash), start_timeout, retries, "START")?;
 
     let started = Instant::now();
     let total = image.len();
@@ -271,11 +289,35 @@ fn flash(link: &mut Link, image: &[u8], chunk: usize, timeout: Duration, start_t
     let elapsed = started.elapsed().as_secs_f64();
     host!("transfer took {elapsed:.1}s ({:.1} KiB/s)", total as f64 / 1024.0 / elapsed.max(0.001));
 
-    link.send(Cmd::End, &[], timeout, retries, "END").context(
-        "the device rejected END. That usually means the size or CRC-32 of what it stored doesn't match",
-    )?;
-    host!("END acknowledged: device verified the image");
-    Ok(())
+    // Same retry rule as every other frame, but the outcome is reported
+    // differently: with --wrong-hash, a NACK is the correct answer.
+    let mut got_nack = false;
+    for attempt in 1..=retries + 1 {
+        match link.exchange(Cmd::End, &[], timeout)? {
+            Reply::Ack if wrong_hash => {
+                bail!("END was ACKed even though the SHA-256 was wrong: the bootloader is not checking the hash")
+            }
+            Reply::Ack => {
+                host!("END acknowledged: device verified the image");
+                return Ok(());
+            }
+            Reply::Nack => {
+                got_nack = true;
+                if !wrong_hash {
+                    host!("END: device sent NACK (attempt {attempt}/{})", retries + 1);
+                }
+            }
+            Reply::Timeout => host!("END: no reply within {:.1}s (attempt {attempt}/{})", timeout.as_secs_f32(), retries + 1),
+        }
+    }
+    match (got_nack, wrong_hash) {
+        (true, true) => {
+            host!("END rejected as expected: the bootloader caught the wrong hash");
+            Ok(())
+        }
+        (true, false) => bail!("the device rejected END: the size or SHA-256 of what it received doesn't match"),
+        (false, _) => bail!("END: device did not reply after {} attempts", retries + 1),
+    }
 }
 
 fn run_monitor(mut link: Link, line_ending: LineEnding) -> Result<()> {

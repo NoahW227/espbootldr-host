@@ -13,9 +13,10 @@ path = "src/main.rs"
 [dependencies]
 anyhow = "1"
 clap = { version = "4.5", features = ["derive", "env"] }
-crc32fast = "1.4"
 # No default features: avoids needing libudev headers on Linux.
 # Port listing then falls back to scanning /sys, which works on every distro.
+crc32fast = "1.4"
+sha2 = "0.10"
 serialport = { version = "4.6", default-features = false }
 
 [profile.release]

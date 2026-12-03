@@ -83,7 +83,7 @@ stderr and start with `[host]`:
 [host] waiting for bootloader (sending HELLO, up to 10s)...
 my bootloader v0.1 waiting for update      <- printed by the board
 [host] bootloader answered HELLO
-[host] image: 5000 bytes, CRC-32 0x5d2c41f7
+[host] image: 5000 bytes, SHA-256 7ca5bd879f393d9dd05b14f38add9c0fc6b67928f7f2d261b2e47a32ee8219e3
 [host] sent 1024/5000 bytes (20%)
 ...
 [host] sent 5000/5000 bytes (100%)
@@ -102,6 +102,7 @@ my bootloader v0.1 waiting for update      <- printed by the board
 | `--start-timeout SECS` | 30 | Wait for the START ACK (erasing flash can be slow) |
 | `--retries N` | 3 | Resends after a NACK/timeout |
 | `--no-boot` | off | Don't send BOOT |
+| `--wrong-hash` | off | Send a deliberately wrong SHA-256, to check your bootloader rejects it (see below) |
 | `-m`, `--monitor` | off | Keep showing device output afterwards |
 | `-v`, `--verbose` | off | Print every frame in hex and every reply |
 | `-b`, `--baud` | 115200 | Only matters for USB-UART chip ports, not the built-in USB port |
@@ -125,6 +126,15 @@ $b = New-Object byte[] 5000; (New-Object Random).NextBytes($b); [IO.File]::Write
 
 Good sizes to try: 1, 5000, 65535, 65536 (should all succeed) and 65537
 (should be rejected: START gets a NACK).
+
+Also check that your bootloader rejects an image whose SHA-256 doesn't match:
+
+```sh
+bootldr-host flash test.bin --reset --wrong-hash
+```
+
+This passes (`END rejected as expected`) only if your bootloader NACKs END.
+If it ACKs, the host reports that the hash isn't being checked.
 
 After a successful `flash`, read the region back with `espflash` and compare it
 with the file you sent. Close `bootldr-host` first, since only one program can
